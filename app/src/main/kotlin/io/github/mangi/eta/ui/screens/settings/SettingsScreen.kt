@@ -1,12 +1,16 @@
 package io.github.mangi.eta.ui.screens.settings
 
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.Settings
+import android.view.ViewGroup
 import android.widget.Toast
+import android.widget.EditText
+import android.widget.LinearLayout
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -66,6 +70,7 @@ import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionClient
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.voice.AssistantRoleHelper
 import io.github.mangi.eta.config.PowerAssistantTarget
+import io.github.mangi.eta.config.CustomReasoningEfforts
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.model.enabledModel
@@ -509,6 +514,24 @@ private fun SettingsPageContent(
                         enabled = false,
                     )
                 }
+                SwitchPref(
+                    context = context,
+                    prefs = agentPrefs,
+                    title = "Codex 交付叠加层",
+                    key = Prefs.Keys.AGENT_CODEX_OVERLAY_ENABLED,
+                    icon = Icons.Rounded.Tune,
+                    history = enhancementHistory,
+                )
+                ArrowPreference(
+                    title = "自定义推理强度",
+                    summary = "新增非标准强度，并同步到每个模型的候选列表",
+                    startAction = { SettingsIcon(Icons.Rounded.Psychology) },
+                    onClick = {
+                        showCustomReasoningEffortDialog(context, agentPrefs) {
+                            savedDefaultEffort = Prefs.defaultReasoningEffort(agentPrefs)
+                        }
+                    },
+                )
             }
         }
 
@@ -861,6 +884,122 @@ private fun SwitchPref(
         },
         enabled = enabled,
     )
+}
+
+/** 管理自定义推理强度：新增、删除以及在候选列表中的位置。 */
+private fun showCustomReasoningEffortDialog(
+    context: Context,
+    prefs: SharedPreferences?,
+    onChanged: () -> Unit,
+) {
+    if (prefs == null) {
+        Toast.makeText(context, "配置尚未就绪", Toast.LENGTH_SHORT).show()
+        return
+    }
+
+    var showManagerRef: (() -> Unit)? = null
+
+    fun saveAndRefresh(values: List<ReasoningEffort>) {
+        if (!Prefs.setCustomReasoningEfforts(values, prefs)) {
+            Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+        onChanged()
+    }
+
+    fun showAdd(values: List<ReasoningEffort>) {
+        val input = EditText(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            hint = "例如 ultra-high"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(context)
+            .setTitle("新增推理强度")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("新增") { _, _ ->
+                val raw = input.text?.toString().orEmpty().trim()
+                val effort = ReasoningEffort.fromWireValue(raw, allowCustom = true)
+                if (raw.isEmpty() || effort == null || !effort.isCustom) {
+                    Toast.makeText(context, "请输入非内置的强度值", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (effort.wireValue in values.map { it.wireValue }) {
+                    Toast.makeText(context, "该强度已存在", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                saveAndRefresh(values + effort)
+                showManagerRef?.invoke()
+            }
+            .show()
+    }
+
+    fun showDelete(values: List<ReasoningEffort>) {
+        if (values.isEmpty()) {
+            Toast.makeText(context, "没有可删除的强度", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(context)
+            .setTitle("删除推理强度")
+            .setMessage(values.joinToString("\n") { it.wireValue })
+            .setPositiveButton("删除全部") { _, _ ->
+                saveAndRefresh(emptyList())
+                showManagerRef?.invoke()
+            }
+            .setNeutralButton("删除第一个") { _, _ ->
+                val updated = values.drop(1)
+                saveAndRefresh(updated)
+                if (updated.isEmpty()) showManagerRef?.invoke() else showDelete(updated)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    fun togglePosition() {
+        val next = if (Prefs.customReasoningEffortPosition(prefs) == CustomReasoningEfforts.POSITION_FIRST) {
+            CustomReasoningEfforts.POSITION_LAST
+        } else {
+            CustomReasoningEfforts.POSITION_FIRST
+        }
+        if (!Prefs.setCustomReasoningEffortPosition(next, prefs)) {
+            Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+        onChanged()
+        showManagerRef?.invoke()
+    }
+
+    fun showManager() {
+        val values = Prefs.customReasoningEfforts(prefs)
+        val positionLabel = if (Prefs.customReasoningEffortPosition(prefs) == CustomReasoningEfforts.POSITION_FIRST) {
+            "当前位置：最前"
+        } else {
+            "当前位置：最后"
+        }
+        AlertDialog.Builder(context)
+            .setTitle("自定义推理强度")
+            .setMessage(
+                if (values.isEmpty()) {
+                    "还没有自定义强度。" + positionLabel
+                } else {
+                    values.joinToString(" · ") { it.wireValue } + "\n" + positionLabel
+                },
+            )
+            .setPositiveButton("新增") { _, _ -> showAdd(values) }
+            .setNeutralButton("切换位置") { _, _ -> togglePosition() }
+            .setNegativeButton(if (values.isEmpty()) "关闭" else "删除…") { _, _ ->
+                if (values.isNotEmpty()) showDelete(values)
+            }
+            .show()
+    }
+
+    showManagerRef = { showManager() }
+    showManager()
 }
 
 private fun putBooleanSync(

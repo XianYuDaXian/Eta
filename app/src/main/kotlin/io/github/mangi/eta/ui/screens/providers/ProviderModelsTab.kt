@@ -119,7 +119,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
-private val editableReasoningEfforts = listOf(
+private val builtInReasoningEfforts = listOf(
     ReasoningEffort.OFF,
     ReasoningEffort.MINIMAL,
     ReasoningEffort.LOW,
@@ -128,6 +128,9 @@ private val editableReasoningEfforts = listOf(
     ReasoningEffort.XHIGH,
     ReasoningEffort.MAX,
 )
+
+private fun editableReasoningEfforts(): List<ReasoningEffort> =
+    io.github.mangi.eta.config.CustomReasoningEfforts.withSavedPlacement(builtInReasoningEfforts)
 
 /**
  * 常见上下文窗口档位。取十进制整数：标称 262,144、1,048,576 的模型按 256K、1M 填写只会略早压缩，
@@ -877,8 +880,10 @@ private fun ModelEditDialog(
     val modelIdState = remember(model.id, isNew) { TextFieldState(model.modelId) }
     val availableEfforts = when {
         vertexGemini -> GeminiModelCapabilities.requestReasoningCapabilities(modelIdState.text.toString()).supportedEfforts
-        nativeGemini -> GeminiModelCapabilities.configurableEfforts
-        else -> editableReasoningEfforts
+        nativeGemini -> io.github.mangi.eta.config.CustomReasoningEfforts.withSavedPlacement(
+            GeminiModelCapabilities.configurableEfforts,
+        )
+        else -> editableReasoningEfforts()
     }
     val contextWindowOverrideTextState = remember(model.id, isNew) {
         // 早先拉取、未写入窗口的模型也带着远端标注，打开编辑时直接预填。
